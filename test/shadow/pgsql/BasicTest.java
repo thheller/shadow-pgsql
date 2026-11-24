@@ -451,6 +451,16 @@ public class BasicTest {
     public void testNBase() throws IOException {
         // nbaseRoundtrip(new BigDecimal("124123424748280884901092740643973478506398851268580860000206792733576.28567546"));
 
+        nbaseRoundtrip(BigDecimal.ZERO);
+        nbaseRoundtrip(new BigDecimal("0.0"));
+        nbaseRoundtrip(new BigDecimal("0E-7"));
+        assertEquals(0, BigDecimal.ZERO.compareTo(NBase.pack(new BigDecimal("0E+3")).unpack()));
+        assertEquals(0, new BigDecimal("23630610").compareTo(NBase.pack(BigDecimal.valueOf(2.363061E7)).unpack()));
+        assertEquals(0, new BigDecimal("10000000").compareTo(NBase.pack(BigDecimal.valueOf(1.0E7)).unpack()));
+        assertEquals(0, new BigDecimal("-10000000").compareTo(NBase.pack(BigDecimal.valueOf(-1.0E7)).unpack()));
+        assertEquals(0, new BigDecimal("1000000000000").compareTo(NBase.pack(BigDecimal.valueOf(1.0E12)).unpack()));
+        assertEquals(0, new BigDecimal("100").compareTo(NBase.pack(new BigDecimal("1E+2")).unpack()));
+
         Random r = new Random();
         for (int i = 0; i < NBASE_TESTS; i++) {
             // generate a bunch of random decimals
@@ -473,6 +483,12 @@ public class BasicTest {
             assertEquals(bd, pq.queryWith(bd));
             bd = new BigDecimal("123112312340921837419304719028341724912571293487129348172349218759283512943871290487120985713290487109234871234091287431209348712034987");
             assertEquals(bd, pq.queryWith(bd));
+
+            assertEquals(0, new BigDecimal("23630610").compareTo((BigDecimal) pq.queryWith(BigDecimal.valueOf(2.363061E7))));
+            assertEquals(0, new BigDecimal("10000000").compareTo((BigDecimal) pq.queryWith(BigDecimal.valueOf(1.0E7))));
+            assertEquals(0, new BigDecimal("-10000000").compareTo((BigDecimal) pq.queryWith(BigDecimal.valueOf(-1.0E7))));
+            assertEquals(0, new BigDecimal("1000000000000").compareTo((BigDecimal) pq.queryWith(BigDecimal.valueOf(1.0E12))));
+            assertEquals(0, new BigDecimal("100").compareTo((BigDecimal) pq.queryWith(new BigDecimal("1E+2"))));
 
             Random r = new Random();
             for (int i = 0; i < NBASE_TESTS; i++) {

@@ -101,11 +101,15 @@ public class DatabasePool extends GenericObjectPool<Connection> {
 
     public <RESULT> RESULT withConnection(DatabaseTask<RESULT> task) throws Exception {
         Connection con = this.borrowObject();
+        boolean invalidated = false;
         try {
             RESULT result = task.withConnection(con);
             checkConnection(con);
             return result;
+        } catch (CommandException e) {
+            throw e;
         } catch (IOException e) {
+            invalidated = true;
             try {
                 invalidateObject(con);
             } catch (Exception e2) {
@@ -113,7 +117,9 @@ public class DatabasePool extends GenericObjectPool<Connection> {
             }
             throw e;
         } finally {
-            doneWithConnection(con);
+            if (!invalidated) {
+                doneWithConnection(con);
+            }
         }
     }
 

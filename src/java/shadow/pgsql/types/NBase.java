@@ -14,7 +14,7 @@ public class NBase {
     private final static BigInteger NBASE = BigInteger.valueOf(10000);
 
     private final static int DEC_DIGITS = 4;
-    private final static int NUMERIC_POS = 0x0000;
+    private static final short NUMERIC_POS = 0x0000;
     private static final short NUMERIC_NEG = 0x4000;
     private static final int NUMERIC_SHORT = 0x8000;
     private static final int NUMERIC_NAN = 0xC000;
@@ -37,10 +37,14 @@ public class NBase {
 
     public static NBase pack(BigDecimal bd) {
         BigDecimal abs = bd.abs();
-        String s = abs.stripTrailingZeros().toPlainString();
+        short sign = bd.signum() < 0 ? NUMERIC_NEG : NUMERIC_POS;
+        short dscale = (short) Math.max(0, abs.scale());
 
-        short sign = bd.signum() > 0 ? NUMERIC_POS : NUMERIC_NEG;
-        short dscale = new Integer(abs.scale()).shortValue();
+        if (bd.signum() == 0) {
+            return new NBase((short) 0, NUMERIC_POS, dscale, new short[0]);
+        }
+
+        String s = abs.stripTrailingZeros().toPlainString();
 
         int dot = s.indexOf(".");
 
@@ -72,7 +76,7 @@ public class NBase {
         int decLength = dec.length(); // is now always multiple of 4
         int sigLength = sig.length();
 
-        int digitCount = new Double((decLength / 4) + Math.ceil(sigLength / 4.0)).intValue();
+        int digitCount = (decLength / 4) + ((sigLength + 3) / 4);
         int digitIndex = digitCount - 1;
 
         short[] digits = new short[digitCount];
@@ -115,8 +119,8 @@ public class NBase {
         // probably faster to do actual math?
         // internal repr in java very different from pg
 
-        if (weight == 0 && digits.length == 0) {
-            return BigDecimal.ZERO.movePointLeft(dscale);
+        if (digits.length == 0) {
+            return BigDecimal.ZERO.setScale(dscale);
         }
 
         StringBuilder sb = new StringBuilder();
@@ -133,8 +137,10 @@ public class NBase {
                 if (i == 0) {
                     // don't want leading zeros
                     sb.append(digits[i]);
-                } else {
+                } else if (i < digits.length) {
                     appendDigit(sb, digits[i]);
+                } else {
+                    sb.append("0000");
                 }
             }
         }

@@ -332,10 +332,7 @@ public class Connection implements AutoCloseable {
         }
 
         if (errorData != null) {
-            if (parsed) {
-                throw new IllegalStateException("Error but Parsed!");
-            }
-            throw new CommandException(String.format("Failed to prepare Statement\nsql: %s", sql.getSQLString()), errorData);
+            throw new CommandException(String.format("Failed to execute Query\nsql: %s", sql.getSQLString()), errorData);
         } else if (invalidRow != null) {
             throw new IllegalStateException("query completed successfully but a type failed parsing", invalidRow);
         } else {
@@ -609,13 +606,18 @@ public class Connection implements AutoCloseable {
     }
 
     public void close() throws IOException {
-        output.checkReset();
-        output.writeCloseConnection();
-        output.flushAndReset();
-
-        this.state = ConnectionState.CLOSED;
-
-        io.close();
+        try {
+            if (this.state != ConnectionState.CLOSED) {
+                output.reset();
+                output.writeCloseConnection();
+                output.flushAndReset();
+            }
+        } catch (IOException ignored) {
+            // socket may already be broken/closed; still close io below
+        } finally {
+            this.state = ConnectionState.CLOSED;
+            io.close();
+        }
     }
 
     void closeStatement(String statementId) throws IOException {
