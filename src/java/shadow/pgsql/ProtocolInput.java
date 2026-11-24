@@ -2,6 +2,7 @@ package shadow.pgsql;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -24,16 +25,20 @@ public class ProtocolInput {
     }
 
     String readString() throws IOException {
-        StringBuffer sbuf = new StringBuffer();
-        byte b;
-        while (true) {
-            b = current.get();
-            if (b == 0) {
-                return sbuf.toString();
-            } else {
-                sbuf.append((char) b);
-            }
+        final int start = current.position();
+        while (current.get() != 0) {
+            // scan for NUL terminator
         }
+        final int len = current.position() - start - 1;
+        if (len == 0) {
+            return "";
+        }
+        final byte[] bytes = new byte[len];
+        final int afterNull = current.position();
+        current.position(start);
+        current.get(bytes);
+        current.position(afterNull);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     Map<String, String> readMessages() throws IOException {
@@ -83,6 +88,13 @@ public class ProtocolInput {
                     pg.handleNotify(processId, channel, payload);
                     break;
                 }
+                case 'S': // ParameterStatus (may arrive asynchronously at any time)
+                {
+                    final String parameterName = readString();
+                    final String parameterValue = readString();
+                    pg.parameters.put(parameterName, parameterValue);
+                    break;
+                }
                 default:
                     return frame.getType();
             }
@@ -123,9 +135,9 @@ public class ProtocolInput {
             int typeOid = current.getInt();
             int typeSize = current.getShort();
             int typeMod = current.getInt();
-            int format = current.getShort(); // unreliable info, we might overwrite it, should not be needed by anyone anyway
+            int format = current.getShort();
 
-            columnInfos[i] = new ColumnInfo(name, tableOid, tablePos, typeOid, typeSize, typeMod);
+            columnInfos[i] = new ColumnInfo(name, tableOid, tablePos, typeOid, typeSize, typeMod, format);
         }
 
         return columnInfos;
@@ -158,34 +170,46 @@ public class ProtocolInput {
 
         Map<String, String> errorData = null;
 
-        RESULT_LOOP:
-        while (true) {
-            final char type = readNextCommand();
+        try {
+            RESULT_LOOP:
+            while (true) {
+                final char type = readNextCommand();
 
-            switch (type) {
-                case '2': // BindComplete
-                {
-                    checkSize("BindComplete", 0);
-                    break;
-                }
-                case 'C': { // CommandComplete
-                    final String tag = readString();
+                switch (type) {
+                    case '2': // BindComplete
+                    {
+                        checkSize("BindComplete", 0);
+                        break;
+                    }
+                    case 'C': { // CommandComplete
+                        final String tag = readString();
 
-                    result = new StatementResult(tag);
-                    break;
-                }
-                case 'Z': {
-                    pg.input.readReadyForQuery();
-                    break RESULT_LOOP;
-                }
-                case 'E': {
-                    errorData = pg.input.readMessages();
-                    break;
-                }
-                default: {
-                    throw new IllegalStateException(String.format("invalid protocol action while reading statement results: '%s'", type));
+                        result = new StatementResult(tag);
+                        break;
+                    }
+                    case 'I': { // EmptyQueryResponse
+                        checkSize("EmptyQueryResponse", 0);
+                        result = new StatementResult("");
+                        break;
+                    }
+                    case 'Z': {
+                        pg.input.readReadyForQuery();
+                        break RESULT_LOOP;
+                    }
+                    case 'E': {
+                        errorData = pg.input.readMessages();
+                        break;
+                    }
+                    default: {
+                        throw new IllegalStateException(String.format("invalid protocol action while reading statement results: '%s'", type));
+                    }
                 }
             }
+        } catch (Throwable t) {
+            if (pg.state != ConnectionState.READY) {
+                pg.state = ConnectionState.ERROR;
+            }
+            throw t;
         }
 
         if (errorData != null) {
@@ -250,8 +274,7 @@ public class ProtocolInput {
                 byte[] bytes = new byte[colSize];
                 getBytes(bytes);
 
-                // FIXME: assumes UTF-8
-                final String stringValue = new String(bytes, 0, colSize, "UTF-8");
+                final String stringValue = new String(bytes, 0, colSize, StandardCharsets.UTF_8);
                 columnValue = decoder.decodeString(pg, field, stringValue);
             }
 
@@ -261,7 +284,7 @@ public class ProtocolInput {
             throw new IllegalStateException(
                     String.format("Failed parsing field \"%s\" of table \"%s\"",
                             field.name,
-                            field.tableOid > 0 ? pg.db.oid2name.get(field.tableOid) : "--unknown--"
+                            field.tableOid != 0 ? pg.db.getTableNameForOid(field.tableOid) : "--unknown--"
                     ), e);
         }
     }

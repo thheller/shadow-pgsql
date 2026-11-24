@@ -18,8 +18,10 @@ public class DatabaseConfig {
     AuthHandler authHandler = null;
 
     boolean ssl = false;
+    boolean sslVerifyHostname = true;
     SSLContext sslContext = null;
     boolean fetchSchema = true;
+    int connectTimeoutMs = 0;
 
     MetricRegistry metricRegistry = new MetricRegistry();
     MetricCollector metricCollector = new VoidCollector();
@@ -106,6 +108,19 @@ public class DatabaseConfig {
     public DatabaseConfig useSSL(SSLContext context) {
         this.ssl = true;
         this.sslContext = context;
+        return this;
+    }
+
+    public DatabaseConfig setSslVerifyHostname(boolean verify) {
+        this.sslVerifyHostname = verify;
+        return this;
+    }
+
+    public DatabaseConfig setConnectTimeoutMs(int timeoutMs) {
+        if (timeoutMs < 0) {
+            throw new IllegalArgumentException("connectTimeoutMs must be >= 0");
+        }
+        this.connectTimeoutMs = timeoutMs;
         return this;
     }
 

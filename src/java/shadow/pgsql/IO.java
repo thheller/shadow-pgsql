@@ -11,4 +11,8 @@ public interface IO extends Closeable {
     ProtocolFrame nextFrame() throws IOException;
 
     void send(ByteBuffer buf) throws IOException;
+
+    default boolean isOpen() {
+        return true;
+    }
 }

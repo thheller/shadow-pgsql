@@ -51,7 +51,8 @@ public class StreamIO implements IO {
     public void send(ByteBuffer buf) throws IOException {
         // will usually use direct bytebuffers which may not have arrays
         if (buf.hasArray()) {
-            out.write(buf.array(), buf.position(), buf.remaining());
+            out.write(buf.array(), buf.arrayOffset() + buf.position(), buf.remaining());
+            buf.position(buf.limit());
         } else {
             while (buf.hasRemaining()) {
                 // BufferedOutputStream.write is synchronized, might not be best to call it for every byte
@@ -73,8 +74,13 @@ public class StreamIO implements IO {
     private final byte[] int4buf = new byte[4];
 
     private int readInt() throws IOException {
-        if (in.read(int4buf) != 4) {
-            throw new EOFException();
+        int offset = 0;
+        while (offset < 4) {
+            int read = in.read(int4buf, offset, 4 - offset);
+            if (read < 0) {
+                throw new EOFException();
+            }
+            offset += read;
         }
 
         return (int4buf[0] & 0xFF) << 24 |
@@ -87,6 +93,9 @@ public class StreamIO implements IO {
     public ProtocolFrame nextFrame() throws IOException {
         frame.type = readChar();
         frame.size = readInt() - 4;
+        if (frame.size < 0) {
+            throw new IOException("invalid protocol frame size: " + (frame.size + 4));
+        }
 
         ByteBuffer buf;
         if (frame.size > recvBuffer.capacity()) {
@@ -114,6 +123,11 @@ public class StreamIO implements IO {
         frame.buffer = buf;
 
         return frame;
+    }
+
+    @Override
+    public boolean isOpen() {
+        return !socket.isClosed();
     }
 
     @Override

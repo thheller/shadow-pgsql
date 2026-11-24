@@ -15,12 +15,29 @@ public class StatementResult {
     }
 
     public int getRowsAffected() {
-        int i = tag.lastIndexOf(" ");
-        if (i != -1) {
-            return Integer.parseInt(tag.substring(i + 1));
-        } else {
+        long rows = getRowsAffectedLong();
+        if (rows > Integer.MAX_VALUE) {
+            throw new ArithmeticException("rows affected exceeds int range: " + rows);
+        }
+        return (int) rows;
+    }
+
+    public long getRowsAffectedLong() {
+        if (tag == null || tag.isEmpty()) {
             return 0;
         }
+        int i = tag.lastIndexOf(' ');
+        if (i != -1 && i + 1 < tag.length()) {
+            String suffix = tag.substring(i + 1);
+            for (int j = 0; j < suffix.length(); j++) {
+                char c = suffix.charAt(j);
+                if (c < '0' || c > '9') {
+                    return 0;
+                }
+            }
+            return Long.parseLong(suffix);
+        }
+        return 0;
     }
 
     @Override

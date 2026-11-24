@@ -44,7 +44,7 @@ public class Int8 implements TypeHandler {
         } else if (param instanceof Short) {
             output.int64(((Short) param).longValue());
         } else {
-            throw new IllegalArgumentException(String.format("Unsupported int2 type: %s [%s]", param.getClass().getName(), param.toString()));
+            throw new IllegalArgumentException(String.format("Unsupported int8 type: %s [%s]", param.getClass().getName(), param.toString()));
         }
     }
 
@@ -60,6 +60,6 @@ public class Int8 implements TypeHandler {
 
     @Override
     public Object decodeString(Connection con, ColumnInfo field, String value) {
-        return Integer.valueOf(value);
+        return Long.valueOf(value);
     }
 }

@@ -2,9 +2,8 @@ package shadow.pgsql;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Desribes your SQL string and how results should be handled, should then be prepared and executed via Connection.
@@ -191,11 +190,12 @@ public final class SQL {
 
         public SQL create() {
             int paramCount = getParamCount();
+            List<TypeHandler> copiedParamTypes = Collections.unmodifiableList(new ArrayList<>(paramTypes));
 
             if (type == Type.QUERY) {
-                return new SQL(type, name, sql, paramCount, paramTypes, typeRegistry, resultBuilder, rowBuilder);
+                return new SQL(type, name, sql, paramCount, copiedParamTypes, typeRegistry, resultBuilder, rowBuilder);
             } else {
-                return new SQL(type, name, sql, paramCount, paramTypes, typeRegistry, null, null);
+                return new SQL(type, name, sql, paramCount, copiedParamTypes, typeRegistry, null, null);
             }
         }
 
@@ -215,35 +215,154 @@ public final class SQL {
         return new Builder(Type.STATEMENT, sql);
     }
 
+    private static boolean isIdentChar(char c) {
+        return (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9')
+                || c == '_'
+                || c == '$'
+                || c >= 0x80;
+    }
+
+    private static boolean isDollarTagStart(char c) {
+        return (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || c == '_'
+                || c >= 0x80;
+    }
+
+    private static boolean isDollarTagPart(char c) {
+        return isDollarTagStart(c) || (c >= '0' && c <= '9');
+    }
+
     public static int parseParamCount(final String sql) {
-        int length = sql.length();
+        final int length = sql.length();
         int paramCount = 0;
 
-        boolean param = false;
-        int current = 0;
-        for (int i = 0; i < length; i++) {
-            char c = sql.charAt(i);
+        int i = 0;
+        while (i < length) {
+            final char c = sql.charAt(i);
 
-            if (param) {
-                if (c >= 48 && c <= 57) {
-                    current = (current * 10) + (c - 48);
-
-                    if (current > 65536) {
-                        throw new IllegalStateException("exceeded maximum parameter count");
+            // Single-quoted string literal (including E'...' escape strings)
+            if (c == '\'') {
+                final boolean isEscapeString = i > 0
+                        && (sql.charAt(i - 1) == 'e' || sql.charAt(i - 1) == 'E')
+                        && (i == 1 || !isIdentChar(sql.charAt(i - 2)));
+                i++;
+                while (i < length) {
+                    char sc = sql.charAt(i);
+                    if (isEscapeString && sc == '\\') {
+                        i += 2;
+                    } else if (sc == '\'') {
+                        if (i + 1 < length && sql.charAt(i + 1) == '\'') {
+                            i += 2; // escaped ''
+                        } else {
+                            i++;
+                            break;
+                        }
+                    } else {
+                        i++;
                     }
-                } else {
-                    param = false;
-                    paramCount = Math.max(paramCount, current);
-                    current = 0;
                 }
-            } else if (c == '$') {
-                param = true;
+                continue;
             }
-        }
 
-        // ends in param digits
-        if (param) {
-            paramCount = Math.max(paramCount, current);
+            // Double-quoted identifier
+            if (c == '"') {
+                i++;
+                while (i < length) {
+                    if (sql.charAt(i) == '"') {
+                        if (i + 1 < length && sql.charAt(i + 1) == '"') {
+                            i += 2; // escaped ""
+                        } else {
+                            i++;
+                            break;
+                        }
+                    } else {
+                        i++;
+                    }
+                }
+                continue;
+            }
+
+            // Line comment -- ...
+            if (c == '-' && i + 1 < length && sql.charAt(i + 1) == '-') {
+                i += 2;
+                while (i < length && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
+                    i++;
+                }
+                continue;
+            }
+
+            // Block comment /* ... */ (PostgreSQL supports nesting)
+            if (c == '/' && i + 1 < length && sql.charAt(i + 1) == '*') {
+                int depth = 1;
+                i += 2;
+                while (i < length && depth > 0) {
+                    if (sql.charAt(i) == '/' && i + 1 < length && sql.charAt(i + 1) == '*') {
+                        depth++;
+                        i += 2;
+                    } else if (sql.charAt(i) == '*' && i + 1 < length && sql.charAt(i + 1) == '/') {
+                        depth--;
+                        i += 2;
+                    } else {
+                        i++;
+                    }
+                }
+                continue;
+            }
+
+            // Dollar-quoted string ($tag$...$tag$) or positional parameter ($1, $2, ...)
+            if (c == '$') {
+                if (i + 1 < length) {
+                    char next = sql.charAt(i + 1);
+                    // Positional parameter $N (not preceded by an identifier character)
+                    if (next >= '0' && next <= '9' && (i == 0 || !isIdentChar(sql.charAt(i - 1)))) {
+                        int current = 0;
+                        i++;
+                        while (i < length) {
+                            char d = sql.charAt(i);
+                            if (d >= '0' && d <= '9') {
+                                current = (current * 10) + (d - '0');
+                                if (current > Short.MAX_VALUE) {
+                                    throw new IllegalStateException("exceeded maximum parameter count");
+                                }
+                                i++;
+                            } else {
+                                break;
+                            }
+                        }
+                        paramCount = Math.max(paramCount, current);
+                        continue;
+                    }
+
+                    // Dollar-quoted string: $$ or $tag$
+                    int tagEnd = -1;
+                    if (next == '$') {
+                        tagEnd = i + 1;
+                    } else if (isDollarTagStart(next)) {
+                        int j = i + 2;
+                        while (j < length && isDollarTagPart(sql.charAt(j))) {
+                            j++;
+                        }
+                        if (j < length && sql.charAt(j) == '$') {
+                            tagEnd = j;
+                        }
+                    }
+
+                    if (tagEnd != -1) {
+                        String tag = sql.substring(i, tagEnd + 1);
+                        int closeIdx = sql.indexOf(tag, tagEnd + 1);
+                        if (closeIdx == -1) {
+                            break; // unclosed dollar quote runs to end of SQL
+                        }
+                        i = closeIdx + tag.length();
+                        continue;
+                    }
+                }
+            }
+
+            i++;
         }
 
         return paramCount;

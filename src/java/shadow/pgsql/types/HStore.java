@@ -4,6 +4,7 @@ import shadow.pgsql.*;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -85,16 +86,14 @@ public class HStore implements TypeHandler {
         for (Object key : m.keySet()) {
             String skey = handler.keyToString(key);
 
-            // FIXME: assumes utf-8
-            output.byteaWithLength(skey.getBytes());
+            output.byteaWithLength(skey.getBytes(StandardCharsets.UTF_8));
 
             Object val = m.get(key);
 
             if (val != null) {
                 String sval = handler.valueToString(val);
 
-                // FIXME: assumes utf-8
-                output.byteaWithLength(sval.getBytes());
+                output.byteaWithLength(sval.getBytes(StandardCharsets.UTF_8));
             } else {
                output.int32(-1);
             }
@@ -105,8 +104,7 @@ public class HStore implements TypeHandler {
         byte[] bytes = new byte[len];
         buf.get(bytes);
 
-        // FIXME: assumes utf-8
-        return new String(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     @Override

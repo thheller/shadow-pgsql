@@ -39,7 +39,15 @@ public class Int4 implements TypeHandler {
     @Override
     public void encodeBinary(Connection con, ProtocolOutput output, Object param) {
         if (param instanceof Long) {
-            output.int32(((Long) param).intValue());
+            long v = (Long) param;
+            if (oid == Types.OID_OID) {
+                if (v < 0 || v > 0xFFFFFFFFL) {
+                    throw new IllegalArgumentException(String.format("Value %d out of range for oid", v));
+                }
+            } else if (v < Integer.MIN_VALUE || v > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException(String.format("Value %d out of range for int4", v));
+            }
+            output.int32((int) v);
         } else if (param instanceof Integer) {
             output.int32((Integer) param);
         } else if (param instanceof Short) {

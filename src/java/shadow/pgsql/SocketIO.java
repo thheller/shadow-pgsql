@@ -69,6 +69,9 @@ public class SocketIO implements IO {
     }
 
     public ProtocolFrame nextFrame() throws IOException {
+        if (frame.buffer != null && frame.buffer.hasRemaining()) {
+            throw new IllegalStateException("previous frame did not consume all bytes");
+        }
         if (recvBuffer.hasRemaining()) {
             throw new IllegalStateException("previous frame did not consume all bytes");
         }
@@ -89,6 +92,9 @@ public class SocketIO implements IO {
 
         char type = previousFrame = (char) recvBuffer.get();
         final int size = recvBuffer.getInt() - 4;
+        if (size < 0) {
+            throw new IOException("invalid protocol frame size: " + (size + 4));
+        }
         ByteBuffer buf;
 
         if (recvBuffer.remaining() >= size) {
@@ -101,10 +107,8 @@ public class SocketIO implements IO {
             buf = recvBuffer;
 
         } else if (size > recvBuffer.capacity()) {
-            // next frame too big to fit default buffer
-            // FIXME: could also resize recvBuffer
-
-            buf = ByteBuffer.allocateDirect(size);
+            // next frame too big to fit default buffer — use heap buffer to avoid direct memory OOM
+            buf = ByteBuffer.allocate(size);
             buf.put(recvBuffer);
             while (buf.hasRemaining()) {
                 int read = channel.read(buf);
@@ -147,6 +151,11 @@ public class SocketIO implements IO {
         frame.buffer = buf; // .asReadOnly?
 
         return frame;
+    }
+
+    @Override
+    public boolean isOpen() {
+        return channel.isOpen();
     }
 
     @Override

@@ -33,9 +33,29 @@ public class Numeric implements TypeHandler {
         return true;
     }
 
+    private BigDecimal toBigDecimal(Object param) {
+        if (param instanceof BigDecimal) {
+            return (BigDecimal) param;
+        } else if (param instanceof BigInteger) {
+            return new BigDecimal((BigInteger) param);
+        } else if (param instanceof Long) {
+            return BigDecimal.valueOf((Long) param);
+        } else if (param instanceof Integer) {
+            return BigDecimal.valueOf((Integer) param);
+        } else if (param instanceof Short) {
+            return BigDecimal.valueOf((Short) param);
+        } else if (param instanceof Double) {
+            return BigDecimal.valueOf((Double) param);
+        } else if (param instanceof Float) {
+            return BigDecimal.valueOf((Float) param);
+        } else {
+            throw new IllegalArgumentException(String.format("invalid BigDecimal type: %s [%s]", param.getClass().getName(), param));
+        }
+    }
+
     @Override
     public void encodeBinary(Connection con, ProtocolOutput output, Object param) {
-        NBase nbase = NBase.pack((BigDecimal) param);
+        NBase nbase = NBase.pack(toBigDecimal(param));
 
         output.int16((short) nbase.digits.length);
         output.int16(nbase.weight);

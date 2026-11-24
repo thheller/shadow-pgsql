@@ -18,6 +18,8 @@ public class NBase {
     private static final short NUMERIC_NEG = 0x4000;
     private static final int NUMERIC_SHORT = 0x8000;
     private static final int NUMERIC_NAN = 0xC000;
+    private static final int NUMERIC_PINF = 0xD000;
+    private static final int NUMERIC_NINF = 0xF000;
 
     public final short weight;
     public final short sign;
@@ -38,7 +40,11 @@ public class NBase {
     public static NBase pack(BigDecimal bd) {
         BigDecimal abs = bd.abs();
         short sign = bd.signum() < 0 ? NUMERIC_NEG : NUMERIC_POS;
-        short dscale = (short) Math.max(0, abs.scale());
+        int scale = Math.max(0, abs.scale());
+        if (scale > Short.MAX_VALUE) {
+            throw new IllegalArgumentException("BigDecimal scale exceeds PostgreSQL limit: " + scale);
+        }
+        short dscale = (short) scale;
 
         if (bd.signum() == 0) {
             return new NBase((short) 0, NUMERIC_POS, dscale, new short[0]);
@@ -118,6 +124,14 @@ public class NBase {
         // feels stupid to go over a String?
         // probably faster to do actual math?
         // internal repr in java very different from pg
+
+        final int unsignedSign = sign & 0xFFFF;
+        if (unsignedSign == NUMERIC_NAN) {
+            throw new ArithmeticException("PostgreSQL numeric NaN cannot be represented as BigDecimal");
+        }
+        if (unsignedSign == NUMERIC_PINF || unsignedSign == NUMERIC_NINF) {
+            throw new ArithmeticException("PostgreSQL numeric Infinity cannot be represented as BigDecimal");
+        }
 
         if (digits.length == 0) {
             return BigDecimal.ZERO.setScale(dscale);

@@ -87,6 +87,7 @@ public class TypeRegistry {
                 Types.NAME,
                 Types.TEXT,
                 Types.TEXT_ARRAY,
+                Types.CHAR,
                 Types.VARCHAR,
                 Types.VARCHAR_ARRAY,
                 Types.TIMESTAMP,
@@ -132,9 +133,9 @@ public class TypeRegistry {
     public TypeHandler getTypeHandlerForOid(Database pg, int typeOid) {
         TypeHandler handler = typeHandlers.get(typeOid);
         if (handler == null) {
-            final String name = pg.getNameForOid(typeOid);
+            final String name = pg.getTypeNameForOid(typeOid);
 
-            handler = namedTypeHandlers.get(name);
+            handler = name != null ? namedTypeHandlers.get(name) : null;
 
             if (handler == null) {
                 throw new IllegalArgumentException(String.format("unsupported type: %d (%s)", typeOid, name));
@@ -146,12 +147,15 @@ public class TypeRegistry {
     public TypeHandler getTypeHandlerForField(Database pg, ColumnInfo column) {
 
         // column that belongs to a table
-        if (column.tableOid > 0 || column.positionInTable >= -1) {
-            final String tableName = pg.getNameForOid(column.tableOid);
+        if (column.tableOid != 0 && column.positionInTable > 0) {
+            final String tableName = pg.getTableNameForOid(column.tableOid);
 
             // we have table name
             if (tableName != null) {
-                final String columnName = pg.getNameForColumn(tableName, column.positionInTable);
+                String columnName = pg.getNameForColumn(column.tableOid, column.positionInTable);
+                if (columnName == null) {
+                    columnName = pg.getNameForColumn(tableName, column.positionInTable);
+                }
 
                 // DO NOT USE column.name CAUSE THAT MAY BE AN ALIAS
                 // SELECT foo AS bar -- column.name is bar, we want foo

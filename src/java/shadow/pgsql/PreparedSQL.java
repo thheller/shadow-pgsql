@@ -26,6 +26,8 @@ public class PreparedSQL implements AutoCloseable {
 
     final Timer executeTimer;
 
+    private boolean closed = false;
+
     // statement
     PreparedSQL(Connection pg, String statementId, TypeHandler[] paramEncoders, SQL sql) {
         this(pg, statementId, paramEncoders, sql, null, null, null, null);
@@ -56,6 +58,9 @@ public class PreparedSQL implements AutoCloseable {
     }
 
     public StatementResult execute(List queryParams) throws IOException {
+        if (closed) {
+            throw new IllegalStateException("PreparedSQL is already closed");
+        }
         if (sql.expectsData()) {
             throw new IllegalStateException("SQL expects data, use query");
         }
@@ -81,6 +86,9 @@ public class PreparedSQL implements AutoCloseable {
     }
 
     public Object query(final List queryParams) throws IOException {
+        if (closed) {
+            throw new IllegalStateException("PreparedSQL is already closed");
+        }
         if (!sql.expectsData()) {
             throw new IllegalStateException("SQL expects no data, use execute");
         }
@@ -91,49 +99,76 @@ public class PreparedSQL implements AutoCloseable {
         Object queryResult = resultBuilder.init();
 
         Map<String, String> errorData = null;
+        Exception invalidRow = null;
 
         boolean complete = false;
 
         // flow <- 2/D*/n?/C/Z
-        RESULT_LOOP:
-        while (true) {
-            final char type = pg.input.readNextCommand();
+        try {
+            RESULT_LOOP:
+            while (true) {
+                final char type = pg.input.readNextCommand();
 
-            switch (type) {
-                case '2': // BindComplete
-                {
-                    pg.input.checkSize("BindComplete", 0);
-                    break;
-                }
-                case 'D':  // DataRow
-                {
-                    queryResult = resultBuilder.add(queryResult, pg.input.readRow(columnDecoders, columnInfos, rowBuilder));
-                    break;
-                }
-                case 'C': { // CommandComplete
-                    final String tag = pg.input.readString();
-                    complete = true;
+                switch (type) {
+                    case '2': // BindComplete
+                    {
+                        pg.input.checkSize("BindComplete", 0);
+                        break;
+                    }
+                    case 'D':  // DataRow
+                    {
+                        if (invalidRow != null) {
+                            pg.input.skipFrame();
+                        } else {
+                            try {
+                                final Object row = pg.input.readRow(columnDecoders, columnInfos, rowBuilder);
+                                queryResult = resultBuilder.add(queryResult, row);
+                            } catch (Exception e) {
+                                pg.input.skipFrame();
+                                invalidRow = e;
+                            }
+                        }
+                        break;
+                    }
+                    case 'C': { // CommandComplete
+                        final String tag = pg.input.readString();
+                        complete = true;
 
-                    // FIXME: losing information (tag)
-                    break;
-                }
-                case 'Z': // ReadyForQuery
-                {
-                    pg.input.readReadyForQuery();
-                    break RESULT_LOOP;
-                }
-                case 'E': {
-                    errorData = pg.input.readMessages();
-                    break;
-                }
-                default: {
-                    throw new IllegalStateException(String.format("invalid protocol action while reading query results: '%s'", type));
+                        // FIXME: losing information (tag)
+                        break;
+                    }
+                    case 'I': { // EmptyQueryResponse
+                        pg.input.checkSize("EmptyQueryResponse", 0);
+                        complete = true;
+                        break;
+                    }
+                    case 'Z': // ReadyForQuery
+                    {
+                        pg.input.readReadyForQuery();
+                        break RESULT_LOOP;
+                    }
+                    case 'E': {
+                        errorData = pg.input.readMessages();
+                        break;
+                    }
+                    default: {
+                        throw new IllegalStateException(String.format("invalid protocol action while reading query results: '%s'", type));
+                    }
                 }
             }
+        } catch (Throwable t) {
+            if (pg.state != ConnectionState.READY) {
+                pg.state = ConnectionState.ERROR;
+            }
+            throw t;
         }
 
         if (errorData != null) {
             throw new CommandException(String.format("Failed to execute Query\nsql: %s\n", sql.getSQLString()), errorData);
+        }
+
+        if (invalidRow != null) {
+            throw new IllegalStateException("query completed successfully but failed reading results", invalidRow);
         }
 
         if (!complete) {
@@ -157,25 +192,35 @@ public class PreparedSQL implements AutoCloseable {
         pg.output.checkReset();
 
         try {
-            // flow -> B/E/H
+            // flow -> B/E/S
             pg.output.writeBind(paramEncoders, queryParams, sql, statementId, null, typeDecoders);
             pg.output.writeExecute(null, 0);
             pg.output.writeSync();
-
-            pg.output.flushAndReset();
-            pg.state = ConnectionState.QUERY_RESULT;
         } catch (Exception e) {
             // nothing on the wire, no harm done
             pg.output.reset();
-            pg.state = ConnectionState.READY;
             throw e;
+        }
+
+        pg.state = ConnectionState.QUERY_RESULT;
+        try {
+            pg.output.flushAndReset();
+        } catch (Throwable t) {
+            pg.state = ConnectionState.ERROR;
+            throw t;
         }
     }
 
     public void close() throws IOException {
-        pg.closeStatement(statementId);
-
-        pg.db.preparedCounter.dec();
+        if (closed) {
+            return;
+        }
+        closed = true;
+        try {
+            pg.closeStatement(statementId);
+        } finally {
+            pg.db.preparedCounter.dec();
+        }
     }
 
     static Timer getExecuteTimer(Connection pg, String metricsName) {

@@ -29,7 +29,14 @@ public abstract class Timestamp extends AbstractDateTime {
 
     @Override
     public Object decodeBinary(Connection con, ColumnInfo field, ByteBuffer buf, int size) throws IOException {
-        long jd = buf.getLong() + PG_EPOCH_OFFSET;
+        long raw = buf.getLong();
+        if (raw == Long.MAX_VALUE) {
+            throw new ArithmeticException("PostgreSQL timestamp 'infinity' cannot be represented as OffsetDateTime");
+        }
+        if (raw == Long.MIN_VALUE) {
+            throw new ArithmeticException("PostgreSQL timestamp '-infinity' cannot be represented as OffsetDateTime");
+        }
+        long jd = raw + PG_EPOCH_OFFSET;
         long milli = jd / 1000;
         long micros = jd % 1000;
         return OffsetDateTime.ofInstant(Instant.ofEpochMilli(milli).plusNanos(micros * 1000), ZoneOffset.UTC);

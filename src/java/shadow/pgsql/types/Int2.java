@@ -37,12 +37,14 @@ public class Int2 implements TypeHandler {
 
     @Override
     public void encodeBinary(Connection con, ProtocolOutput output, Object param) {
-        if (param instanceof Long) {
-            output.int16(((Long) param).shortValue());
-        } else if (param instanceof Integer) {
-            output.int16(((Integer) param).shortValue());
-        } else if (param instanceof Short) {
+        if (param instanceof Short) {
             output.int16((Short) param);
+        } else if (param instanceof Long || param instanceof Integer) {
+            long v = ((Number) param).longValue();
+            if (v < Short.MIN_VALUE || v > Short.MAX_VALUE) {
+                throw new IllegalArgumentException(String.format("Value %d out of range for int2", v));
+            }
+            output.int16((short) v);
         } else {
             throw new IllegalArgumentException(String.format("Unsupported int2 type: %s [%s]", param.getClass().getName(), param.toString()));
         }
@@ -60,6 +62,6 @@ public class Int2 implements TypeHandler {
 
     @Override
     public Object decodeString(Connection con, ColumnInfo field, String value) {
-        return Integer.valueOf(value);
+        return Short.valueOf(value);
     }
 }

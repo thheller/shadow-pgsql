@@ -41,6 +41,12 @@ public class Date extends AbstractDateTime {
     @Override
     public Object decodeBinary(Connection con, ColumnInfo field, ByteBuffer buf, int colSize) throws IOException {
         int days = buf.getInt();
+        if (days == Integer.MAX_VALUE) {
+            throw new ArithmeticException("PostgreSQL date 'infinity' cannot be represented as LocalDate");
+        }
+        if (days == Integer.MIN_VALUE) {
+            throw new ArithmeticException("PostgreSQL date '-infinity' cannot be represented as LocalDate");
+        }
         return PG_DATE_BASE.plusDays(days);
     }
 

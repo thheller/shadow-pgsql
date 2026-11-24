@@ -7,6 +7,7 @@ import shadow.pgsql.TypeHandler;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Created by zilence on 11.08.14.
@@ -68,8 +69,7 @@ public class Text implements TypeHandler {
 
     @Override
     public void encodeBinary(Connection con, ProtocolOutput output, Object param) {
-        // FIXME: handle encoding properly, I assume everything is UTF-8 for now!
-        output.bytea(conversion.encode(param).getBytes());
+        output.bytea(conversion.encode(param).getBytes(StandardCharsets.UTF_8));
     }
 
     @Override
@@ -79,12 +79,10 @@ public class Text implements TypeHandler {
 
     @Override
     public Object decodeBinary(Connection con, ColumnInfo field, ByteBuffer buf, int size) throws IOException {
-        // FIXME: is this the only way to get a string?
         byte[] bytes = new byte[size];
         buf.get(bytes);
 
-        // FIXME: utf-8
-        return conversion.decode(new String(bytes, 0, size, "UTF-8"));
+        return conversion.decode(new String(bytes, 0, size, StandardCharsets.UTF_8));
     }
 
     @Override

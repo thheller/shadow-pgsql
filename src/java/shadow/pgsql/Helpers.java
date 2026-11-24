@@ -63,15 +63,17 @@ public class Helpers {
         }
     };
 
+    private static final Object UNSET = new Object();
+
     public static final ResultBuilder<Object, Object, Object> ONE_ROW = new ResultBuilder<Object, Object, Object>() {
         @Override
         public Object init() {
-            return null;
+            return UNSET;
         }
 
         @Override
         public Object add(Object state, Object row) {
-            if (state != null) {
+            if (state != UNSET) {
                 throw new IllegalStateException("only expected a single row");
             }
             return row;
@@ -79,19 +81,19 @@ public class Helpers {
 
         @Override
         public Object complete(Object row) {
-            return row;
+            return row == UNSET ? null : row;
         }
     };
 
     public static final RowBuilder<Object, Object> ONE_COLUMN = new RowBuilder<Object, Object>() {
         @Override
         public Object init() {
-            return null;
+            return UNSET;
         }
 
         @Override
         public Object add(Object state, ColumnInfo columnInfo, int fieldIndex, Object value) {
-            if (state != null) {
+            if (state != UNSET) {
                 throw new IllegalStateException("did only expect one column");
             }
             return value;
@@ -99,7 +101,7 @@ public class Helpers {
 
         @Override
         public Object complete(Object state) {
-            return state;
+            return state == UNSET ? null : state;
         }
     };
 

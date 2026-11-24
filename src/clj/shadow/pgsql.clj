@@ -1,6 +1,8 @@
 (ns shadow.pgsql
   (:import [java.time OffsetDateTime]
+           [javax.net.ssl SSLContext]
            [shadow.pgsql
+            AuthHandler
             Database
             DatabaseConfig
             DatabasePool
@@ -22,8 +24,7 @@
            (clojure.lang PersistentArrayMap))
 
   (:require [clojure.string :as str]
-            [clojure.edn :as edn]
-            [shadow.pgsql :as sql]))
+            [clojure.edn :as edn]))
 
 (set! *warn-on-reflection* true)
 
@@ -32,10 +33,10 @@
   (from-sql-name [this string]))
 
 (defn with-dashes [^String x]
-  (.replaceAll x "_" "-"))
+  (.replace x "_" "-"))
 
 (defn with-underscores [^String x]
-  (.replaceAll x "-" "_"))
+  (.replace x "-" "_"))
 
 (deftype DefaultNaming []
   Naming
@@ -85,7 +86,10 @@
                    (.commit con#)
                    result#)
                  (catch Throwable t#
-                   (.rollback con#)
+                   (try
+                     (.rollback con#)
+                     (catch Throwable rollback-ex#
+                       (.addSuppressed t# rollback-ex#)))
                    (throw t#)
                    ))))))))
 
@@ -172,10 +176,11 @@
                                 (map #(.-name ^ColumnInfo %))
                                 (map #(from-sql-name column-naming %))
                                 (into []))]
-          (if (<= count 8) ;; PersistentArrayMap.HASHTABLE_THRESHOLD/2 (not accessible from here)
+          (if (and (<= count 8)
+                   (= count (clojure.core/count (set column-names)))) ;; PersistentArrayMap does not deduplicate keys
             ;; array map builder only allocates one array per row and later wraps that into a PersistentArrayMap
             (ClojureArrayMapBuilder. (* count 2) column-names transform-fn)
-            ;; uses transients but that will create/copy with each new pair, lots of garbage
+            ;; uses transients for >8 columns or duplicate column names
             (ClojureMapBuilder. column-names transform-fn)))))))
 
 (def row->map
@@ -201,6 +206,8 @@ legacy-keyword-type
           (throw (IllegalArgumentException. (format "not a keyword: %s" (pr-str param)))))
         (.substring (str param) 1))
       (decode [_ ^String s]
+        (when (zero? (.length s))
+          (throw (ex-info "empty string is not a keyword" {:s s})))
         (when (= \: (.charAt s 0))
           (throw (ex-info "keyword with a :" {:s s})))
 
@@ -219,6 +226,8 @@ keyword-type
           (throw (IllegalArgumentException. (format "not a keyword: %s" (pr-str param)))))
         (str param))
       (decode [_ ^String s]
+        (when (zero? (.length s))
+          (throw (ex-info "empty string is not a keyword" {:s s})))
         (when-not (= \: (.charAt s 0))
           (throw (ex-info "not a keyword" {:s s})))
 
@@ -248,8 +257,7 @@ keyword-type
     (add [_ state index object]
       (conj! state object))
     (addNull [_ state index]
-      ;; FIXME: probably to harsh to throw
-      (throw (ex-info "NULL not supported in sets" {})))
+      (conj! state nil))
     (complete [_ state]
       (persistent! state))))
 
@@ -270,8 +278,7 @@ keyword-type
     (add [_ state index object]
       (conj! state object))
     (addNull [_ state index]
-      ;; FIXME: probably to harsh to throw
-      (throw (ex-info "NULL not supported in vectors" {})))
+      (conj! state nil))
     (complete [_ state]
       (persistent! state))))
 
@@ -465,6 +472,8 @@ keyword-type
         prep)
 
       clojure.lang.IFn
+      (invoke [_]
+        (.query prep []))
       (invoke [_ p1]
         (.query prep [p1]))
       (invoke [_ p1 p2]
@@ -485,6 +494,8 @@ keyword-type
         (.query prep [p1 p2 p3 p4 p5 p6 p7 p8 p9]))
       (invoke [_ p1 p2 p3 p4 p5 p6 p7 p8 p9 p10]
         (.query prep [p1 p2 p3 p4 p5 p6 p7 p8 p9 p10]))
+      (applyTo [_ arglist]
+        (.query prep (vec arglist)))
       )))
 
 (defn query
@@ -504,12 +515,14 @@ keyword-type
                  (not (nil? table)))
     (throw (ex-info "need a vector of :columns and :table name" {:spec spec})))
 
-  (let [table-name (sql/to-sql-name table-naming table)
+  (let [table-name (to-sql-name table-naming table)
 
         result-builder (or (:result-builder spec)
+                           (:result spec)
                            result->one-row)
 
         row-builder (or (:row-builder spec)
+                        (:row spec)
                         row->map)
 
         column-names (->> columns
@@ -535,7 +548,7 @@ keyword-type
                                (map quoted)))
 
         sql (str "INSERT INTO "
-                 (sql/quoted table-name)
+                 (quoted table-name)
                  " ("
                  (->> column-names
                       (map quoted)
@@ -560,13 +573,13 @@ keyword-type
                        (fn [row insert]
                          (get insert returning))
 
-                       (vector? returning)
+                       :else
                        merge))
 
         sql (if returning?
               (-> (SQL/query sql)
-                  (sql/set-row-builder row-builder db)
-                  (sql/set-result-builder result-builder db))
+                  (set-row-builder row-builder db)
+                  (set-result-builder result-builder db))
               (SQL/statement sql))
 
         sql (-> sql
@@ -621,7 +634,7 @@ keyword-type
 
    use insert-one and specify {:columns [:user :password]} if you want to be safe.
 
-   (sql/insert-one! db :table data) returns the inserted data
+   (sql/insert-one! db :table data) returns nil
    (sql/insert-one! db :table data :id) returns the id of the inserted row
    (sql/insert-one! db :table data [:id]) returns the data merged with the resulting map {:id ...}
    "
@@ -678,6 +691,8 @@ keyword-type
         prep)
 
       clojure.lang.IFn
+      (invoke [_]
+        (.execute prep []))
       (invoke [_ p1]
         (.execute prep [p1]))
       (invoke [_ p1 p2]
@@ -698,6 +713,8 @@ keyword-type
         (.execute prep [p1 p2 p3 p4 p5 p6 p7 p8 p9]))
       (invoke [_ p1 p2 p3 p4 p5 p6 p7 p8 p9 p10]
         (.execute prep [p1 p2 p3 p4 p5 p6 p7 p8 p9 p10]))
+      (applyTo [_ arglist]
+        (.execute prep (vec arglist)))
       )))
 
 (defn execute
@@ -782,22 +799,26 @@ keyword-type
               params (into where-params columns)]
           (.getRowsAffected (.execute prep params))))
       (invoke [_ data params]
-        (.getRowsAffected (.execute prep (into params (columns-fn data))))))))
+        (.getRowsAffected (.execute prep (into (vec params) (columns-fn data))))))))
 
 (defn update!
-  "(sql/update! db :table {:column value, ...} \"id = $1\" id)
+  "(sql/update! db :table {:column value, ...} \"id = $1\" [id])
    this is also potentially dangerous since all columns are updated"
   ([db table data]
    (update! db table data "1=1" []))
   ([{:keys [table-naming column-naming ^TypeRegistry types] :as db} table data where params]
    {:pre [(sequential? params)]}
+   (when-not (seq data)
+     (throw (ex-info "update! requires non-empty data map" {:table table :data data})))
 
     ;; FIXME: use create-update-sql
-   (let [offset (count params)
+   (let [params (vec params)
+         offset (count params)
          table-name (to-sql-name table-naming table)
 
-         column-names (->> (keys data)
-                           (map #(to-sql-name column-naming %)))
+         entries (seq data)
+         column-names (mapv #(to-sql-name column-naming (key %)) entries)
+         column-values (mapv val entries)
 
          sql (str "UPDATE "
                   (quoted table-name)
@@ -821,7 +842,7 @@ keyword-type
            ;; reflection not yet supported, the server tells us the types on prepare
            (with-open [prep (.prepare con stmt)]
              (-> prep
-                 (.execute (into params (vals data)))
+                 (.execute (into params column-values))
                  (.getRowsAffected)))))))))
 
 (defn build-types
@@ -854,11 +875,38 @@ keyword-type
 
     (assoc db :types (.build new-registry))))
 
+(defn- configure-pool [^DatabasePool pool pool-opts]
+  (when (map? pool-opts)
+    (when-some [v (:min-idle pool-opts)]
+      (.setMinIdle pool (int v)))
+    (when-some [v (:max-idle pool-opts)]
+      (.setMaxIdle pool (int v)))
+    (when-some [v (:max-total pool-opts)]
+      (.setMaxTotal pool (int v)))
+    (when-some [v (:max-wait-millis pool-opts)]
+      (.setMaxWaitMillis pool (long v)))
+    (when-some [v (:block-when-exhausted pool-opts)]
+      (.setBlockWhenExhausted pool (boolean v)))
+    (when-some [v (:test-on-borrow pool-opts)]
+      (.setTestOnBorrow pool (boolean v)))
+    (when-some [v (:test-while-idle pool-opts)]
+      (.setTestWhileIdle pool (boolean v)))
+    (when-some [v (:time-between-eviction-runs-millis pool-opts)]
+      (.setTimeBetweenEvictionRunsMillis pool (long v))))
+  pool)
+
 (defn start
   [{:keys [host
            port
            user
            database
+           ssl
+           ssl-context
+           ssl-verify-hostname
+           auth-handler
+           connect-params
+           connect-timeout-ms
+           no-schema
            pool
            table-naming
            column-naming
@@ -872,16 +920,29 @@ keyword-type
          types TypeRegistry/DEFAULT}
     :as opts}]
 
-  ;; FIXME: validate args
-  (let [db-config (doto (DatabaseConfig. host port)
-                    (.setUser user)
-                    (.setDatabase database)
+  (let [db-config (doto (DatabaseConfig. ^String host (int port))
+                    (.setUser ^String user)
+                    (.setDatabase ^String database)
                     (.setMetricRegistry metric-registry))
         _ (when metric-collector
             (.setMetricCollector db-config metric-collector))
+        _ (when auth-handler
+            (.setAuthHandler db-config ^AuthHandler auth-handler))
+        _ (when connect-timeout-ms
+            (.setConnectTimeoutMs db-config (int connect-timeout-ms)))
+        _ (when no-schema
+            (.noSchema db-config))
+        _ (when ssl-context
+            (.useSSL db-config ^SSLContext ssl-context))
+        _ (when (and ssl (not ssl-context))
+            (.useSSL db-config))
+        _ (when (some? ssl-verify-hostname)
+            (.setSslVerifyHostname db-config (boolean ssl-verify-hostname)))
+        _ (doseq [[k v] connect-params]
+            (.setConnectParam db-config (name k) (str v)))
         db (.get db-config)
-        pool (DatabasePool. db)]
-    (-> (DB. pool table-naming column-naming types opts)
+        db-pool (configure-pool (DatabasePool. db) pool)]
+    (-> (DB. db-pool table-naming column-naming types opts)
         ;; vec is a better default than arrays
         (with-default-types int2-vec-type
                             int4-vec-type
@@ -917,9 +978,15 @@ keyword-type
   (invoke [this db a1 a2 a3 a4 a5 a6 a7 a8]
     (query db stmt [a1 a2 a3 a4 a5 a6 a7 a8]))
   (invoke [this db a1 a2 a3 a4 a5 a6 a7 a8 a9]
-    (throw (ex-info "I'M LAZY! need more args" {}))))
+    (query db stmt [a1 a2 a3 a4 a5 a6 a7 a8 a9]))
+  (invoke [this db a1 a2 a3 a4 a5 a6 a7 a8 a9 a10]
+    (query db stmt [a1 a2 a3 a4 a5 a6 a7 a8 a9 a10]))
+  (applyTo [this arglist]
+    (when-not (seq arglist)
+      (throw (clojure.lang.ArityException. 0 "DefQuery")))
+    (query (first arglist) stmt (vec (rest arglist)))))
 
 (defmacro defquery [name sql & kv]
-  (let [sql (-> sql (str/replace #"\s+" " ") (.trim))
+  (let [sql (.trim ^String sql)
         query-name (str *ns* "/" name)]
     `(def ~name (->DefQuery (array-map :name ~query-name :sql ~sql ~@kv)))))

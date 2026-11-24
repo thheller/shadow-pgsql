@@ -33,16 +33,7 @@ public class DatabasePool extends GenericObjectPool<Connection> {
             @Override
             public boolean validateObject(PooledObject<Connection> po) {
                 Connection con = po.getObject();
-
-                // FIXME: any way to set an error message?
-                if (con.openStatements > 0) {
-                    return false;
-                } else if (con.txState != TransactionStatus.IDLE) {
-                    return false;
-                }
-
-                con.checkReady();
-                return true;
+                return con != null && con.isReady();
             }
 
             @Override
@@ -113,7 +104,7 @@ public class DatabasePool extends GenericObjectPool<Connection> {
             try {
                 invalidateObject(con);
             } catch (Exception e2) {
-                System.out.format("Caught IOException, cannot invalidate con: %s\n", e2);
+                e.addSuppressed(e2);
             }
             throw e;
         } finally {

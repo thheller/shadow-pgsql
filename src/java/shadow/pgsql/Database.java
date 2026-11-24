@@ -5,12 +5,14 @@ import com.codahale.metrics.MetricRegistry;
 import com.codahale.metrics.Timer;
 import shadow.pgsql.utils.RowProcessor;
 
+import javax.net.ssl.SSLContext;
 import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.Socket;
+import java.net.StandardSocketOptions;
 import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,12 +26,45 @@ import java.util.Map;
  * @author Thomas Heller
  */
 public class Database {
-    final Map<Integer, String> oid2name = new HashMap<>();
-    private final Map<String, Integer> name2oid = new HashMap<>();
+    private static final class SchemaSnapshot {
+        final Map<Integer, String> typeOid2Name;
+        final Map<String, Integer> name2oid;
+        final Map<Integer, String> tableOid2Name;
+        final Map<ColumnByTableIndex, String> columnNames;
+        final Map<ColumnByOidIndex, String> columnNamesByOid;
 
-    private final Map<ColumnByTableIndex, String> columnNames = new HashMap<>();
+        SchemaSnapshot(Map<Integer, String> typeOid2Name,
+                       Map<String, Integer> name2oid,
+                       Map<Integer, String> tableOid2Name,
+                       Map<ColumnByTableIndex, String> columnNames,
+                       Map<ColumnByOidIndex, String> columnNamesByOid) {
+            this.typeOid2Name = Collections.unmodifiableMap(typeOid2Name);
+            this.name2oid = Collections.unmodifiableMap(name2oid);
+            this.tableOid2Name = Collections.unmodifiableMap(tableOid2Name);
+            this.columnNames = Collections.unmodifiableMap(columnNames);
+            this.columnNamesByOid = Collections.unmodifiableMap(columnNamesByOid);
+        }
 
-    private final DatabaseConfig config;
+        static SchemaSnapshot empty() {
+            return new SchemaSnapshot(
+                    Collections.emptyMap(),
+                    Collections.emptyMap(),
+                    Collections.emptyMap(),
+                    Collections.emptyMap(),
+                    Collections.emptyMap());
+        }
+    }
+
+    private volatile SchemaSnapshot schema = SchemaSnapshot.empty();
+
+    private final String host;
+    private final int port;
+    private final Map<String, String> connectParams;
+    private final AuthHandler authHandler;
+    private final boolean ssl;
+    private final boolean sslVerifyHostname;
+    private final SSLContext sslContext;
+    private final int connectTimeoutMs;
 
     final MetricRegistry metricRegistry;
     final Timer connectTimer;
@@ -47,7 +82,15 @@ public class Database {
         if (config.getConnectParam("user") == null) {
             throw new IllegalArgumentException("user cannot be null");
         }
-        this.config = config;
+        this.host = config.host;
+        this.port = config.port;
+        this.connectParams = Collections.unmodifiableMap(new HashMap<>(config.connectParams));
+        this.authHandler = config.authHandler;
+        this.ssl = config.ssl;
+        this.sslVerifyHostname = config.sslVerifyHostname;
+        this.sslContext = config.sslContext;
+        this.connectTimeoutMs = config.connectTimeoutMs;
+
         this.metricRegistry = config.getMetricRegistry();
         this.metricCollector = config.metricCollector;
 
@@ -70,56 +113,97 @@ public class Database {
         return metricRegistry;
     }
 
-    public Connection connect() throws IOException {
-        Connection pg = null;
-        IO io = null;
+    private SocketChannel openChannel() throws IOException {
+        SocketChannel channel = SocketChannel.open();
+        try {
+            channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
+            channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
+            InetSocketAddress addr = new InetSocketAddress(host, port);
+            if (connectTimeoutMs > 0) {
+                channel.socket().connect(addr, connectTimeoutMs);
+            } else {
+                channel.connect(addr);
+            }
+            channel.configureBlocking(true);
+            return channel;
+        } catch (Throwable t) {
+            try {
+                channel.close();
+            } catch (IOException closeEx) {
+                t.addSuppressed(closeEx);
+            }
+            throw t;
+        }
+    }
 
+    public Connection connect() throws IOException {
         Timer.Context timerContext = connectTimer.time();
 
-        if (config.ssl) {
-            SocketChannel channel = SocketChannel.open(new InetSocketAddress(config.host, config.port));
-            channel.configureBlocking(true);
+        SocketChannel channel = openChannel();
+        IO io = null;
+        try {
+            if (ssl) {
+                // http://www.postgresql.org/docs/9.0/static/protocol-flow.html#AEN84692
+                ByteBuffer buf = ByteBuffer.allocate(8);
+                buf.putInt(8);
+                buf.putInt(80877103);
+                buf.flip();
+                while (buf.hasRemaining()) {
+                    if (channel.write(buf) < 0) {
+                        throw new EOFException();
+                    }
+                }
+                buf.clear();
+                buf.limit(1);
 
-            // http://www.postgresql.org/docs/9.0/static/protocol-flow.html#AEN84692
+                while (buf.hasRemaining()) {
+                    if (channel.read(buf) < 0) {
+                        throw new EOFException();
+                    }
+                }
 
-            ByteBuffer buf = ByteBuffer.allocate(8);
+                buf.flip();
 
-            buf.putInt(8);
-            buf.putInt(80877103);
-            buf.flip();
-            channel.write(buf);
-            buf.clear();
+                if (buf.get() != 'S') {
+                    throw new IllegalStateException("ssl not accepted");
+                }
 
-            buf.limit(1);
-
-            if (channel.read(buf) != 1) {
-                throw new EOFException();
+                io = SSLSocketIO.start(channel, sslContext, host, port, sslVerifyHostname);
+            } else {
+                io = new SocketIO(channel);
             }
 
-            buf.flip();
+            Connection pg = new Connection(this, io);
+            pg.startup(connectParams, authHandler);
 
-            if (buf.get() != 'S') {
-                throw new IllegalStateException("ssl not accepted");
+            timerContext.stop();
+
+            return pg;
+        } catch (Throwable t) {
+            try {
+                if (io != null) {
+                    io.close();
+                } else {
+                    channel.close();
+                }
+            } catch (IOException closeEx) {
+                t.addSuppressed(closeEx);
             }
-
-            io = SSLSocketIO.start(channel, config.sslContext, config.host, config.port);
-        } else {
-            SocketChannel channel = SocketChannel.open(new InetSocketAddress(config.host, config.port));
-            channel.configureBlocking(true);
-            io = new SocketIO(channel);
-
-            //io = new StreamIO(new Socket(config.host, config.port));
+            throw t;
         }
+    }
 
-        pg = new Connection(this, io);
-        pg.startup(config.connectParams, config.authHandler);
-
-        timerContext.stop();
-
-        return pg;
+    public void refreshSchemaInfo() throws IOException {
+        fetchSchemaInfo();
     }
 
     void fetchSchemaInfo() throws IOException {
+        final Map<Integer, String> typeOid2Name = new HashMap<>();
+        final Map<String, Integer> name2oid = new HashMap<>();
+        final Map<Integer, String> tableOid2Name = new HashMap<>();
+        final Map<ColumnByTableIndex, String> columnNames = new HashMap<>();
+        final Map<ColumnByOidIndex, String> columnNamesByOid = new HashMap<>();
+
         // fetch schema related things
         try (Connection con = connect()) {
 
@@ -132,7 +216,7 @@ public class Database {
                                 public void process(List row) {
                                     int oid = (int) row.get(0);
                                     String name = (String) row.get(1);
-                                    oid2name.put(oid, name);
+                                    typeOid2Name.put(oid, name);
                                     name2oid.put(name, oid);
                                 }
                             })
@@ -144,7 +228,7 @@ public class Database {
                 throw new IllegalStateException("no types?");
             }
 
-            SQL schema = SQL.query("SELECT" +
+            SQL schemaQuery = SQL.query("SELECT" +
                     "  a.attname," + // column name
                     "  a.attnum," + // column index
                     "  b.oid," + // table oid
@@ -152,8 +236,9 @@ public class Database {
                     " FROM pg_class b" +
                     " JOIN pg_attribute a" +
                     " ON a.attrelid = b.oid" +
-                    " WHERE b.relkind = 'r'" +
+                    " WHERE b.relkind IN ('r', 'p', 'm', 'f')" +
                     " AND a.attnum > 0" +
+                    " AND NOT a.attisdropped" +
                     " AND b.relname NOT LIKE 'pg_%'" +
                     " AND b.relname NOT LIKE 'sql_%'")
                     .withName("schema.names")
@@ -168,33 +253,73 @@ public class Database {
                                     String tableName = (String) row.get(3);
 
                                     columnNames.put(new ColumnByTableIndex(tableName, colIndex), colName);
-
-                                    if (!oid2name.containsKey(tableOid)) {
-                                        oid2name.put(tableOid, tableName);
-                                    }
+                                    columnNamesByOid.put(new ColumnByOidIndex(tableOid, colIndex), colName);
+                                    tableOid2Name.putIfAbsent(tableOid, tableName);
                                 }
                             })
                     .create();
 
-            con.queryWith(schema);
+            con.queryWith(schemaQuery);
         }
+
+        this.schema = new SchemaSnapshot(typeOid2Name, name2oid, tableOid2Name, columnNames, columnNamesByOid);
     }
 
     public String getNameForColumn(String tableName, int positionInTable) {
-        return this.columnNames.get(new ColumnByTableIndex(tableName, positionInTable));
+        return this.schema.columnNames.get(new ColumnByTableIndex(tableName, positionInTable));
+    }
+
+    public String getNameForColumn(int tableOid, int positionInTable) {
+        return this.schema.columnNamesByOid.get(new ColumnByOidIndex(tableOid, positionInTable));
+    }
+
+    public String getTypeNameForOid(int oid) {
+        return this.schema.typeOid2Name.get(oid);
+    }
+
+    public String getTableNameForOid(int oid) {
+        return this.schema.tableOid2Name.get(oid);
     }
 
     public String getNameForOid(int oid) {
-        return this.oid2name.get(oid);
+        SchemaSnapshot snap = this.schema;
+        String name = snap.typeOid2Name.get(oid);
+        if (name == null) {
+            name = snap.tableOid2Name.get(oid);
+        }
+        return name;
     }
 
     public int getOidForName(String typeName) {
-        Integer i = this.name2oid.get(typeName);
+        Integer i = this.schema.name2oid.get(typeName);
         if (i == null) {
             throw new IllegalArgumentException(String.format("unknown type: %s", typeName));
         }
 
         return i;
+    }
+
+    private static class ColumnByOidIndex {
+        final int tableOid;
+        final int index;
+
+        private ColumnByOidIndex(int tableOid, int index) {
+            this.tableOid = tableOid;
+            this.index = index;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (o == null || getClass() != o.getClass()) return false;
+            ColumnByOidIndex that = (ColumnByOidIndex) o;
+            return tableOid == that.tableOid && index == that.index;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * tableOid + index;
+        }
     }
 
     private static class ColumnByTableIndex {

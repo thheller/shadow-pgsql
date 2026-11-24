@@ -42,6 +42,10 @@ public class CommandException extends IOException {
         if (v != null) {
             sb.append("\nSeverity: ").append(v);
         }
+        v = errorData.get("C");
+        if (v != null) {
+            sb.append("\nCode: ").append(v);
+        }
         v = errorData.get("M");
         if (v != null) {
             sb.append("\nMessage: ").append(v);
@@ -49,6 +53,14 @@ public class CommandException extends IOException {
         v = errorData.get("D");
         if (v != null) {
             sb.append("\nDetail: ").append(v);
+        }
+        v = errorData.get("H");
+        if (v != null) {
+            sb.append("\nHint: ").append(v);
+        }
+        v = errorData.get("P");
+        if (v != null) {
+            sb.append("\nPosition: ").append(v);
         }
         v = errorData.get("s");
         if (v != null) {
@@ -61,6 +73,10 @@ public class CommandException extends IOException {
         v = errorData.get("c");
         if (v != null) {
             sb.append("\nColumn: ").append(v);
+        }
+        v = errorData.get("n");
+        if (v != null) {
+            sb.append("\nConstraint: ").append(v);
         }
 
         return sb.toString();

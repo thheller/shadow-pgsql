@@ -36,7 +36,11 @@ public class TypedArray implements TypeHandler {
 
             @Override
             public Object addNull(Object arr, int index) {
-                throw new IllegalArgumentException("null not supported in array");
+                if (elementType.isPrimitive()) {
+                    throw new IllegalArgumentException("null not supported in primitive array");
+                }
+                Array.set(arr, index, null);
+                return arr;
             }
 
             @Override
@@ -66,22 +70,42 @@ public class TypedArray implements TypeHandler {
 
     public static int arrayOidForType(TypeHandler type) {
         switch (type.getTypeOid()) {
-            case Types.OID_INT4:
-                return 1007;
+            case 16: // bool
+                return 1000;
+            case 17: // bytea
+                return 1001;
+            case Types.OID_NAME:
+                return 1003;
             case Types.OID_INT2:
                 return 1005;
-            case Types.OID_INT8:
-                return 1016;
+            case Types.OID_INT4:
+                return 1007;
             case Types.OID_TEXT:
                 return 1009;
+            case Types.OID_OID:
+                return 1028;
+            case 700: // float4
+                return 1021;
+            case 701: // float8
+                return 1022;
+            case Types.OID_CHAR:
+                return 1014;
             case Types.OID_VARCHAR:
                 return 1015;
-            case Types.OID_NUMERIC:
-                return 1231;
+            case Types.OID_INT8:
+                return 1016;
+            case 1082: // date
+                return 1182;
             case Types.OID_TIMESTAMP:
                 return 1115;
             case Types.OID_TIMESTAMPTZ:
                 return 1185;
+            case Types.OID_NUMERIC:
+                return 1231;
+            case 2950: // uuid
+                return 2951;
+            case -1:
+                return -1;
             default:
                 throw new IllegalArgumentException(String.format("don't know array oid for type: [%d,%s]", type.getTypeOid(), type.getClass().getName()));
         }
@@ -102,31 +126,46 @@ public class TypedArray implements TypeHandler {
         return "_" + itemType.getTypeName();
     }
 
+    private int resolveElementOid(Connection con) {
+        int elementOid = itemType.getTypeOid();
+        if (elementOid == -1) {
+            elementOid = con.getDatabase().getOidForName(itemType.getTypeName());
+        }
+        return elementOid;
+    }
+
     @Override
     public void encodeBinary(Connection con, ProtocolOutput output, Object param) {
+        int elementOid = resolveElementOid(con);
+
         if (param instanceof Collection) {
             Collection coll = (Collection) param;
             int length = coll.size();
 
-            // FIXME: 2 dim (List of Lists?)
-            int dimensions = 1;
-
-            output.int32(dimensions);
-            output.int32(0); // hasnull FIXME: check nulls
-            output.int32(itemType.getTypeOid()); // element oid
-
-            int lbound = 1;
-
-            for (int i = 0; i < dimensions; i++) {
-                output.int32(length); // dimension size
-                output.int32(lbound); // lower bound?
-                lbound += length;
+            if (length == 0) {
+                output.int32(0); // dimensions
+                output.int32(0); // hasnull
+                output.int32(elementOid);
+                return;
             }
+
+            boolean hasNull = false;
+            for (Object value : coll) {
+                if (value == null) {
+                    hasNull = true;
+                    break;
+                }
+            }
+
+            output.int32(1); // dimensions
+            output.int32(hasNull ? 1 : 0);
+            output.int32(elementOid);
+            output.int32(length); // dimension size
+            output.int32(1); // lower bound
 
             for (Object value : coll) {
                 if (value == null) {
-                    // output.int32(-1);
-                    throw new IllegalArgumentException("array has nulls");
+                    output.int32(-1);
                 } else {
                     final ProtocolMarker mark = output.beginExclusive();
                     itemType.encodeBinary(con, output, value);
@@ -134,28 +173,33 @@ public class TypedArray implements TypeHandler {
                 }
             }
         } else if (param.getClass().isArray()) {
-            // FIXME: 2 dim
-            int dimensions = 1;
+            int length = Array.getLength(param);
 
-            output.int32(dimensions);
-            output.int32(0); // hasnull FIXME: check nulls
-            output.int32(itemType.getTypeOid()); // element oid
-
-            int lbound = 1;
-
-            for (int i = 0; i < dimensions; i++) {
-                int length = Array.getLength(param);
-                output.int32(length); // dimension size
-                output.int32(lbound); // lower bound?
-                lbound += length;
+            if (length == 0) {
+                output.int32(0); // dimensions
+                output.int32(0); // hasnull
+                output.int32(elementOid);
+                return;
             }
 
-            int length = Array.getLength(param);
+            boolean hasNull = false;
+            for (int i = 0; i < length; i++) {
+                if (Array.get(param, i) == null) {
+                    hasNull = true;
+                    break;
+                }
+            }
+
+            output.int32(1); // dimensions
+            output.int32(hasNull ? 1 : 0);
+            output.int32(elementOid);
+            output.int32(length); // dimension size
+            output.int32(1); // lower bound
+
             for (int i = 0; i < length; i++) {
                 Object value = Array.get(param, i);
                 if (value == null) {
-                    // output.int32(-1);
-                    throw new IllegalArgumentException("array has nulls");
+                    output.int32(-1);
                 } else {
                     final ProtocolMarker mark = output.beginExclusive();
                     itemType.encodeBinary(con, output, value);
@@ -174,18 +218,16 @@ public class TypedArray implements TypeHandler {
         final boolean hasNull = buf.getInt() == 1;
         final int elementOid = buf.getInt();
 
-        int itemCount = 0;
+        int itemCount = dimensions == 0 ? 0 : 1;
 
         int[] dimensionSizes = new int[dimensions];
         int[] dimensionBounds = new int[dimensions];
 
-
         for (int i = 0; i < dimensions; i++) {
             int dimensionSize = dimensionSizes[i] = buf.getInt();
             dimensionBounds[i] = buf.getInt();
-            itemCount += dimensionSize;
+            itemCount *= dimensionSize;
         }
-
 
         if (dimensions == 0) {
             return arrayReader.complete(arrayReader.init(0));
@@ -198,7 +240,11 @@ public class TypedArray implements TypeHandler {
                 if (itemSize == -1) {
                     result = arrayReader.addNull(result, i);
                 } else {
+                    int mark = buf.position();
                     result = arrayReader.add(result, i, itemType.decodeBinary(con, field, buf, itemSize));
+                    if (buf.position() != mark + itemSize) {
+                        throw new IllegalStateException(String.format("Array element decoder %s did not consume all %d bytes", itemType, itemSize));
+                    }
                 }
             }
 
@@ -255,8 +301,12 @@ public class TypedArray implements TypeHandler {
 
     @Override
     public Object decodeString(Connection con, ColumnInfo field, String value) {
-        if (value.charAt(0) != '{' || value.charAt(value.length() - 1) != '}') {
+        if (value.length() < 2 || value.charAt(0) != '{' || value.charAt(value.length() - 1) != '}') {
             throw new IllegalArgumentException(String.format("Can't parse this: %s", value));
+        }
+
+        if (value.length() == 2) {
+            return arrayReader.complete(arrayReader.init(0));
         }
 
         // no quotes

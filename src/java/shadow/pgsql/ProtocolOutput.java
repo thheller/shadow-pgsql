@@ -2,6 +2,7 @@ package shadow.pgsql;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -12,6 +13,7 @@ public class ProtocolOutput {
     // FIXME: whats a good default size?
     // don't want too much resizing, its fine to reserve some memory
     public static final int BLOCK_SIZE = 8192;
+    private static final int MAX_RETAINED_BUFFER_SIZE = 65536;
     private ByteBuffer out = ByteBuffer.allocateDirect(BLOCK_SIZE);
 
     private final Connection pg;
@@ -24,7 +26,10 @@ public class ProtocolOutput {
 
     private void maybeGrow(int bytesComing) {
         if (this.out.remaining() < bytesComing) {
-            ByteBuffer larger = ByteBuffer.allocateDirect(this.out.capacity() + Math.max(BLOCK_SIZE, bytesComing));
+            final int needed = this.out.position() + bytesComing;
+            final int doubled = this.out.capacity() * 2;
+            final int newCapacity = Math.max(needed, doubled > 0 ? doubled : needed);
+            ByteBuffer larger = ByteBuffer.allocateDirect(newCapacity);
 
             out.flip();
             larger.put(out);
@@ -89,7 +94,11 @@ public class ProtocolOutput {
     }
 
     void reset() {
-        out.clear();
+        if (this.out.capacity() > MAX_RETAINED_BUFFER_SIZE) {
+            this.out = ByteBuffer.allocateDirect(BLOCK_SIZE);
+        } else {
+            this.out.clear();
+        }
     }
 
     public void int64(long val) {
@@ -129,7 +138,10 @@ public class ProtocolOutput {
 
     public void cstring(String s) {
         if (s != null) {
-            write(s.getBytes());
+            if (s.indexOf('\0') != -1) {
+                throw new IllegalArgumentException("PostgreSQL protocol string cannot contain NUL (\\0) character");
+            }
+            write(s.getBytes(StandardCharsets.UTF_8));
         }
         nullTerminate();
     }
@@ -196,7 +208,7 @@ public class ProtocolOutput {
         // format codes for params
         int16((short) paramEncoders.length);
         for (TypeHandler t : paramEncoders) {
-            int16((short) (t.supportsBinary() ? 1 : 0)); // format code 0 = text, 1 = binary
+            int16((short) (t != null && t.supportsBinary() ? 1 : 0)); // format code 0 = text, 1 = binary
         }
 
         int16((short) paramEncoders.length);
@@ -208,6 +220,8 @@ public class ProtocolOutput {
             try {
                 if (param == null) {
                     int32(-1);
+                } else if (encoder == null) {
+                    throw new IllegalArgumentException(String.format("No TypeHandler specified for parameter $%d", i + 1));
                 } else if (encoder.supportsBinary()) {
                     final ProtocolMarker pMark = beginExclusive();
                     encoder.encodeBinary(pg, this, param);
@@ -215,8 +229,7 @@ public class ProtocolOutput {
                 } else {
                     String paramString = encoder.encodeToString(pg, param);
 
-                    // FIXME: assumes UTF-8
-                    byte[] bytes = paramString.getBytes();
+                    byte[] bytes = paramString.getBytes(StandardCharsets.UTF_8);
 
                     int32(bytes.length);
                     if (bytes.length > 0) {
@@ -225,11 +238,10 @@ public class ProtocolOutput {
                 }
             } catch (Exception e) {
                 throw new IllegalArgumentException(
-                        String.format("Failed to encode parameter $%d%nvalue: \"%s\"%ntype: %s%nusing: %s%nsql: %s",
+                        String.format("Failed to encode parameter $%d%ntype: %s%nusing: %s%nsql: %s",
                                 i + 1,
-                                param,
-                                param.getClass().getName(),
-                                encoder.getClass().getName(),
+                                param != null ? param.getClass().getName() : "null",
+                                encoder != null ? encoder.getClass().getName() : "null",
                                 sql.getSQLString()),
                         e);
             }
