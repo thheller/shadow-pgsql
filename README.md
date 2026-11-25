@@ -3,7 +3,7 @@
 WARNING: Stay away from this. Stick with JDBC, this was not worth the effort!
 
 ```
-[thheller/shadow-pgsql "0.13.0"]
+[thheller/shadow-pgsql "0.14.0"]
 ```
 
 I need to write some docs ...
