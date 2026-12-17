@@ -1,4 +1,4 @@
-(defproject thheller/shadow-pgsql "0.14.0"
+(defproject thheller/shadow-pgsql "0.15.0"
   :description "PostgreSQL Client for Java and Clojure"
   :url "http://github.com/thheller/shadow-pgsql"
   :license {:name "Eclipse Public License"
