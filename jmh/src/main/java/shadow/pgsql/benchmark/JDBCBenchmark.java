@@ -1,8 +1,8 @@
 package shadow.pgsql.benchmark;
 
-import com.codahale.metrics.ConsoleReporter;
-import com.codahale.metrics.MetricRegistry;
-import com.codahale.metrics.Timer;
+import io.dropwizard.metrics5.ConsoleReporter;
+import io.dropwizard.metrics5.MetricRegistry;
+import io.dropwizard.metrics5.Timer;
 import org.openjdk.jmh.annotations.*;
 
 import java.sql.*;

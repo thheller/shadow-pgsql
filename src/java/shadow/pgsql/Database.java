@@ -1,8 +1,8 @@
 package shadow.pgsql;
 
-import com.codahale.metrics.Counter;
-import com.codahale.metrics.MetricRegistry;
-import com.codahale.metrics.Timer;
+import io.dropwizard.metrics5.Counter;
+import io.dropwizard.metrics5.MetricRegistry;
+import io.dropwizard.metrics5.Timer;
 import shadow.pgsql.utils.RowProcessor;
 
 import javax.net.ssl.SSLContext;

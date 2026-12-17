@@ -9,13 +9,11 @@
               :sign-releases false}}
 
   :javac-options
-  [ ;; "-target" "1.8"
-   ;; "-source" "1.8"
-   "--release" "8"]
+  ["--release" "21"]
 
   :dependencies
   [[org.apache.commons/commons-pool2 "2.2"]
-   [io.dropwizard.metrics/metrics-core "3.1.2"]]
+   [io.dropwizard.metrics5/metrics-core "5.0.8"]]
 
   :java-source-paths ["src/java"]
   :source-paths ["src/clj"]

@@ -1,6 +1,6 @@
 package shadow.pgsql.benchmark;
 
-import com.codahale.metrics.*;
+import io.dropwizard.metrics5.*;
 import org.openjdk.jmh.annotations.*;
 import shadow.pgsql.*;
 import shadow.pgsql.types.Types;
@@ -92,8 +92,8 @@ public class ShadowBenchmark implements AutoCloseable {
         ConsoleReporter report = ConsoleReporter.forRegistry(bench.db.getMetricRegistry())
                 .filter(new MetricFilter() {
                     @Override
-                    public boolean matches(String s, Metric metric) {
-                        return s.equals("benchmark");
+                    public boolean matches(MetricName name, Metric metric) {
+                        return name.getKey().equals("benchmark");
                     }
                 })
                 .convertRatesTo(TimeUnit.SECONDS)

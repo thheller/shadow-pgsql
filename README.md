@@ -18,7 +18,7 @@ This library tries to provide a far simpler yet more powerful interface to the P
 
 ### Requirements
 
-JDK 8+, PostgreSQL 9+ (only tested against 9.1.2, 9.3.5, might work with older versions)
+JDK 21+, PostgreSQL 9+ (only tested against 9.1.2, 9.3.5, might work with older versions)
 
 ### Features
 

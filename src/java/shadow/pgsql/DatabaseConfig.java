@@ -1,6 +1,6 @@
 package shadow.pgsql;
 
-import com.codahale.metrics.MetricRegistry;
+import io.dropwizard.metrics5.MetricRegistry;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;

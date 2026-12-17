@@ -1,7 +1,7 @@
 package shadow.pgsql;
 
-import com.codahale.metrics.MetricRegistry;
-import com.codahale.metrics.Timer;
+import io.dropwizard.metrics5.MetricRegistry;
+import io.dropwizard.metrics5.Timer;
 
 import java.io.IOException;
 import java.util.*;
